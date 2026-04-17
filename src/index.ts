@@ -100,6 +100,7 @@ async function main() {
         .option('--rate-limit-window <ms>', 'Rate limit window in milliseconds (default: 60000)', '60000')
         .option('--rate-limit-max <count>', 'Max requests per rate limit window (default: 100)', '100')
         .option('--request-timeout <ms>', 'Request timeout in milliseconds (default: 30000)', '30000')
+        .option('--edge-functions-dir <path>', 'Path to self-hosted edge functions directory (volumes/functions). Required for edge function discovery on self-hosted instances where supabase_functions.functions table does not exist.', process.env.EDGE_FUNCTIONS_DIR)
         .parse(process.argv);
 
     const options = program.opts();
@@ -322,6 +323,7 @@ async function main() {
                     const context: ToolContext = {
                         selfhostedClient,
                         workspacePath: options.workspacePath as string,
+                        edgeFunctionsDir: options.edgeFunctionsDir as string | undefined,
                         user: userContext, // Pass user context for audit logging
                         log: (message, level = 'info') => {
                             // Simple logger using console.error (consistent with existing logs)

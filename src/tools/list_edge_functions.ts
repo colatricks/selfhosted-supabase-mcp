@@ -1,10 +1,12 @@
 import { z } from 'zod';
 import { handleSqlResponse, executeSqlWithFallback } from './utils.js';
 import type { ToolContext } from './types.js';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 
 // Schema for edge function output
 const EdgeFunctionSchema = z.object({
-    id: z.string().uuid(),
+    id: z.string(),
     name: z.string(),
     slug: z.string(),
     status: z.string().nullable(),
@@ -26,10 +28,62 @@ const mcpInputSchema = {
     required: [],
 };
 
+/**
+ * Discover edge functions from the self-hosted functions directory.
+ *
+ * On self-hosted Supabase the edge-runtime discovers functions from the
+ * filesystem (volumes/functions/<slug>/index.ts).  Studio uses the same
+ * mounted directory.  When the DB table doesn't exist we replicate that
+ * behaviour here.
+ */
+function discoverFunctionsFromDir(dir: string, log: ToolContext['log']): ListEdgeFunctionsOutput {
+    if (!fs.existsSync(dir)) {
+        log(`Edge functions directory not found: ${dir}`, 'warn');
+        return [];
+    }
+
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    const functions: ListEdgeFunctionsOutput = [];
+
+    for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+
+        // A valid edge function directory must contain an index.ts (or index.js)
+        const indexTs = path.join(dir, entry.name, 'index.ts');
+        const indexJs = path.join(dir, entry.name, 'index.js');
+        const hasEntry = fs.existsSync(indexTs) || fs.existsSync(indexJs);
+        if (!hasEntry) continue;
+
+        // Use the entrypoint that exists for stat info
+        const entryPath = fs.existsSync(indexTs) ? indexTs : indexJs;
+        let stat: fs.Stats | undefined;
+        try {
+            stat = fs.statSync(entryPath);
+        } catch {
+            // If we can't stat, still include it with null timestamps
+        }
+
+        functions.push({
+            // Generate a deterministic ID from the slug so repeated calls
+            // return the same value (no real UUID on the filesystem).
+            id: `fs-${entry.name}`,
+            name: entry.name,
+            slug: entry.name,
+            status: 'ACTIVE',
+            version: 1,
+            created_at: stat?.birthtime?.toISOString() ?? null,
+            updated_at: stat?.mtime?.toISOString() ?? null,
+        });
+    }
+
+    functions.sort((a, b) => a.name.localeCompare(b.name));
+    return functions;
+}
+
 // Tool definition
 export const listEdgeFunctionsTool = {
     name: 'list_edge_functions',
-    description: 'Lists all deployed Supabase Edge Functions. Returns empty array if edge functions are not available or none are deployed.',
+    description: 'Lists all deployed Supabase Edge Functions. On self-hosted instances without the supabase_functions.functions table, discovers functions from the edge functions directory (set via EDGE_FUNCTIONS_DIR or --edge-functions-dir).',
     inputSchema: ListEdgeFunctionsInputSchema,
     mcpInputSchema: mcpInputSchema,
     outputSchema: ListEdgeFunctionsOutputSchema,
@@ -45,54 +99,57 @@ export const listEdgeFunctionsTool = {
 
         const schemaCheckResult = await executeSqlWithFallback(client, checkSchemaSql, true);
 
-        // Handle the schema check result
+        let hasDbTable = false;
+
         if (Array.isArray(schemaCheckResult) && schemaCheckResult.length > 0) {
-            const exists = schemaCheckResult[0]?.exists;
-            if (!exists) {
-                context.log('supabase_functions schema not found - Edge Functions may not be available in this installation', 'info');
-                return [];
+            const schemaExists = schemaCheckResult[0]?.exists;
+            if (schemaExists) {
+                // Check if the functions table exists
+                const checkTableSql = `
+                    SELECT EXISTS (
+                        SELECT 1 FROM pg_catalog.pg_tables
+                        WHERE schemaname = 'supabase_functions' AND tablename = 'functions'
+                    ) AS exists
+                `;
+                const tableCheckResult = await executeSqlWithFallback(client, checkTableSql, true);
+                if (Array.isArray(tableCheckResult) && tableCheckResult.length > 0) {
+                    hasDbTable = !!tableCheckResult[0]?.exists;
+                }
             }
-        } else {
-            context.log('Could not verify supabase_functions schema', 'warn');
-            return [];
         }
 
-        // Check if the functions table exists
-        const checkTableSql = `
-            SELECT EXISTS (
-                SELECT 1 FROM pg_catalog.pg_tables
-                WHERE schemaname = 'supabase_functions' AND tablename = 'functions'
-            ) AS exists
-        `;
-
-        const tableCheckResult = await executeSqlWithFallback(client, checkTableSql, true);
-
-        if (Array.isArray(tableCheckResult) && tableCheckResult.length > 0) {
-            const exists = tableCheckResult[0]?.exists;
-            if (!exists) {
-                context.log('supabase_functions.functions table not found', 'info');
-                return [];
-            }
-        } else {
-            context.log('Could not verify functions table', 'warn');
-            return [];
+        // If DB table exists (managed Supabase or custom setup), use it
+        if (hasDbTable) {
+            const listEdgeFunctionsSql = `
+                SELECT
+                    id,
+                    name,
+                    slug,
+                    status,
+                    version,
+                    created_at::text,
+                    updated_at::text
+                FROM supabase_functions.functions
+                ORDER BY name
+            `;
+            const result = await executeSqlWithFallback(client, listEdgeFunctionsSql, true);
+            return handleSqlResponse(result, ListEdgeFunctionsOutputSchema);
         }
 
-        // Query edge functions
-        const listEdgeFunctionsSql = `
-            SELECT
-                id,
-                name,
-                slug,
-                status,
-                version,
-                created_at::text,
-                updated_at::text
-            FROM supabase_functions.functions
-            ORDER BY name
-        `;
+        // Fallback: discover from filesystem (self-hosted)
+        if (context.edgeFunctionsDir) {
+            context.log(
+                'supabase_functions.functions table not found — falling back to filesystem discovery',
+                'info',
+            );
+            return discoverFunctionsFromDir(context.edgeFunctionsDir, context.log);
+        }
 
-        const result = await executeSqlWithFallback(client, listEdgeFunctionsSql, true);
-        return handleSqlResponse(result, ListEdgeFunctionsOutputSchema);
+        context.log(
+            'supabase_functions.functions table not found and EDGE_FUNCTIONS_DIR not set. ' +
+            'Set --edge-functions-dir or EDGE_FUNCTIONS_DIR to enable filesystem-based edge function discovery on self-hosted instances.',
+            'warn',
+        );
+        return [];
     },
 };

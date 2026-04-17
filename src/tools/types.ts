@@ -62,6 +62,7 @@ export interface ToolContext {
     selfhostedClient: SelfhostedSupabaseClient;
     log: LogFunction; // Explicitly define the log function
     workspacePath?: string; // Path to the workspace root
+    edgeFunctionsDir?: string; // Path to self-hosted edge functions directory (volumes/functions)
     user?: UserContext; // User context from JWT (HTTP mode only)
     [key: string]: unknown; // Allow other context properties
 } 
