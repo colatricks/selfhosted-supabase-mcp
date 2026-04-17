@@ -63,6 +63,7 @@ export interface ToolContext {
     log: LogFunction; // Explicitly define the log function
     workspacePath?: string; // Path to the workspace root
     edgeFunctionsDir?: string; // Path to self-hosted edge functions directory (volumes/functions)
+    edgeRuntimeContainer?: string; // Docker container name for the edge-runtime (for restart after deploy/delete)
     user?: UserContext; // User context from JWT (HTTP mode only)
     [key: string]: unknown; // Allow other context properties
 } 

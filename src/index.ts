@@ -55,6 +55,8 @@ import { listEdgeFunctionLogsTool } from './tools/list_edge_function_logs.js';
 import { getIndexStatsTool } from './tools/get_index_stats.js';
 import { getVectorIndexStatsTool } from './tools/get_vector_index_stats.js';
 import { explainQueryTool } from './tools/explain_query.js';
+import { deployEdgeFunctionTool } from './tools/deploy_edge_function.js';
+import { deleteEdgeFunctionTool } from './tools/delete_edge_function.js';
 
 // Node.js built-in modules
 import * as fs from 'node:fs';
@@ -101,6 +103,7 @@ async function main() {
         .option('--rate-limit-max <count>', 'Max requests per rate limit window (default: 100)', '100')
         .option('--request-timeout <ms>', 'Request timeout in milliseconds (default: 30000)', '30000')
         .option('--edge-functions-dir <path>', 'Path to self-hosted edge functions directory (volumes/functions). Required for edge function discovery on self-hosted instances where supabase_functions.functions table does not exist.', process.env.EDGE_FUNCTIONS_DIR)
+        .option('--edge-runtime-container <name>', 'Docker container name for the edge-runtime. Required for deploy/delete tools to restart the runtime after changes.', process.env.EDGE_RUNTIME_CONTAINER)
         .parse(process.argv);
 
     const options = program.opts();
@@ -185,6 +188,8 @@ async function main() {
             [getIndexStatsTool.name, getIndexStatsTool as AppTool],
             [getVectorIndexStatsTool.name, getVectorIndexStatsTool as AppTool],
             [explainQueryTool.name, explainQueryTool as AppTool],
+            [deployEdgeFunctionTool.name, deployEdgeFunctionTool as AppTool],
+            [deleteEdgeFunctionTool.name, deleteEdgeFunctionTool as AppTool],
         ]);
 
         // --- Tool Filtering Logic ---
@@ -324,6 +329,7 @@ async function main() {
                         selfhostedClient,
                         workspacePath: options.workspacePath as string,
                         edgeFunctionsDir: options.edgeFunctionsDir as string | undefined,
+                        edgeRuntimeContainer: options.edgeRuntimeContainer as string | undefined,
                         user: userContext, // Pass user context for audit logging
                         log: (message, level = 'info') => {
                             // Simple logger using console.error (consistent with existing logs)
